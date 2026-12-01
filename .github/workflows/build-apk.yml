@@ -31,6 +31,63 @@ jobs:
         with:
           gradle-version: '8.5'
 
+      - name: Resolve LibretroDroid Dependency
+        run: |
+          python3 - << 'EOF'
+          import json, urllib.request, subprocess, os, shutil
+
+          found_tag = None
+          try:
+              req = urllib.request.Request(
+                  "https://api.github.com/repos/Swordfish90/LibretroDroid/tags?per_page=15",
+                  headers={"User-Agent": "Mozilla/5.0"}
+              )
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  tags = [t["name"] for t in json.loads(resp.read().decode())]
+              print("Available LibretroDroid tags:", tags)
+              for tag in tags:
+                  aar_url = f"https://jitpack.io/com/github/Swordfish90/LibretroDroid/{tag}/LibretroDroid-{tag}.aar"
+                  res = subprocess.run(
+                      ["curl", "-sfL", "--max-time", "30", "-o", "/dev/null", aar_url]
+                  )
+                  if res.returncode == 0:
+                      found_tag = tag
+                      print("Found working JitPack AAR for tag:", found_tag)
+                      break
+          except Exception as e:
+              print("Tag lookup warning:", e)
+
+          with open("app/build.gradle", "r") as f:
+              gradle_txt = f.read()
+
+          if found_tag:
+              gradle_txt = gradle_txt.replace(
+                  "com.github.Swordfish90:LibretroDroid:0.11.0",
+                  f"com.github.Swordfish90:LibretroDroid:{found_tag}"
+              )
+              with open("app/build.gradle", "w") as f:
+                  f.write(gradle_txt)
+          else:
+              print("Building LibretroDroid AAR locally from source...")
+              subprocess.run(
+                  ["git", "clone", "--depth", "1", "https://github.com/Swordfish90/LibretroDroid.git", "/tmp/LibretroDroid"],
+                  check=True
+              )
+              subprocess.run(["chmod", "+x", "gradlew"], cwd="/tmp/LibretroDroid", check=True)
+              subprocess.run(["./gradlew", ":libretrodroid:assembleRelease"], cwd="/tmp/LibretroDroid", check=True)
+              os.makedirs("app/libs", exist_ok=True)
+              shutil.copy(
+                  "/tmp/LibretroDroid/libretrodroid/build/outputs/aar/libretrodroid-release.aar",
+                  "app/libs/libretrodroid.aar"
+              )
+              gradle_txt = gradle_txt.replace(
+                  "implementation 'com.github.Swordfish90:LibretroDroid:0.11.0'",
+                  "implementation files('libs/libretrodroid.aar')"
+              )
+              with open("app/build.gradle", "w") as f:
+                  f.write(gradle_txt)
+          EOF
+
       - name: Use Custom PNG App Icon if Uploaded
         run: |
           if [ -f "app/src/main/res/drawable/ic_launcher.png" ]; then
