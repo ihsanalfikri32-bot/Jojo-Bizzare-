@@ -128,7 +128,9 @@ class GameActivity : AppCompatActivity() {
 
     private fun applyActiveCheats() {
         try {
-            retroView.resetCheat()
+            for (i in 0 until 16) {
+                retroView.setCheat(i, false, "")
+            }
             val cheats = CheatManager.getAllCheats(this)
             cheats.forEachIndexed { index, item ->
                 retroView.setCheat(index, item.enabled, item.code)
@@ -505,4 +507,207 @@ class GameActivity : AppCompatActivity() {
                 scaleX = group.scaleX
                 scaleY = group.scaleY
                 background = GradientDrawable().apply {
-          
+                    setColor(Color.parseColor("#26D4AF37"))
+                    cornerRadius = dp(16).toFloat()
+                    setStroke(dp(2), Color.parseColor("#D4AF37"))
+                }
+            }
+            handles.add(handle to group)
+
+            var dX = 0f
+            var dY = 0f
+            handle.setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        dX = group.x - event.rawX
+                        dY = group.y - event.rawY
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val maxX = (hudContainer.width - group.width).toFloat().coerceAtLeast(0f)
+                        val maxY = (hudContainer.height - group.height).toFloat().coerceAtLeast(0f)
+                        val newX = (event.rawX + dX).coerceIn(0f, maxX)
+                        val newY = (event.rawY + dY).coerceIn(0f, maxY)
+                        group.x = newX
+                        group.y = newY
+                        handle.x = newX
+                        handle.y = newY
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        SettingsManager.savePos(this, key, group.x, group.y)
+                    }
+                }
+                true
+            }
+            overlay.addView(handle, FrameLayout.LayoutParams(group.width, group.height))
+        }
+
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#EE14141E"))
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), Color.parseColor("#D4AF37"))
+            }
+        }
+
+        val infoLabel = TextView(this).apply {
+            text = "GESER TOMBOL"
+            textSize = 11f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#D4AF37"))
+            setPadding(0, 0, dp(10), 0)
+        }
+
+        val sizeSeek = SeekBar(this).apply {
+            max = 60
+            progress = ((SettingsManager.getHudScale(this@GameActivity) * 100).toInt() - 75).coerceIn(0, 60)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    val scale = (75 + p) / 100f
+                    SettingsManager.setHudScale(this@GameActivity, scale)
+                    listOf(dpadGroup, coreGroup, skillGroup).forEach {
+                        it.scaleX = scale
+                        it.scaleY = scale
+                    }
+                    handles.forEach { (h, g) ->
+                        if (g !== topGroup) {
+                            h.scaleX = scale
+                            h.scaleY = scale
+                        }
+                    }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+
+        val resetBtn = Button(this).apply {
+            text = "RESET"
+            textSize = 11f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnClickListener {
+                SettingsManager.resetHudLayout(this@GameActivity)
+                sizeSeek.progress = 25
+                resetGroupsToDefaultPositions()
+                handles.forEach { (h, g) ->
+                    h.x = g.x
+                    h.y = g.y
+                    h.scaleX = g.scaleX
+                    h.scaleY = g.scaleY
+                }
+                Toast.makeText(this@GameActivity, "Posisi tombol di-reset ke awal.", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        val doneBtn = Button(this).apply {
+            text = "SIMPAN"
+            textSize = 11f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#0E0E14"))
+            setPadding(dp(14), dp(4), dp(14), dp(4))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#D4AF37"))
+                cornerRadius = dp(10).toFloat()
+            }
+            setOnClickListener { exitHudEditMode(root) }
+        }
+
+        bar.addView(infoLabel)
+        bar.addView(sizeSeek, LinearLayout.LayoutParams(dp(110), LinearLayout.LayoutParams.WRAP_CONTENT))
+        bar.addView(resetBtn)
+        bar.addView(doneBtn)
+
+        overlay.addView(bar, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        ).apply { topMargin = dp(48) })
+
+        editOverlay = overlay
+        root.addView(overlay, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+    }
+
+    private fun exitHudEditMode(root: FrameLayout) {
+        setHudEditFlag(false)
+        editOverlay?.let { root.removeView(it) }
+        editOverlay = null
+        Toast.makeText(this, "Tata letak tombol tersimpan!", Toast.LENGTH_SHORT).show()
+        if (intent.getBooleanExtra("EDIT_HUD_MODE", false)) {
+            finish()
+        }
+    }
+
+    private fun triggerQuarterCircle(forward: Boolean, attackButtons: List<Int>) {
+        if (isMacroRunning) return
+        isMacroRunning = true
+        val dirHorizontal = if (forward) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
+        val dirDown = KeyEvent.KEYCODE_DPAD_DOWN
+
+        lifecycleScope.launch {
+            try {
+                retroView.sendKeyEvent(KeyEvent.ACTION_DOWN, dirDown)
+                delay(24)
+                retroView.sendKeyEvent(KeyEvent.ACTION_DOWN, dirHorizontal)
+                delay(24)
+                retroView.sendKeyEvent(KeyEvent.ACTION_UP, dirDown)
+                attackButtons.forEach { retroView.sendKeyEvent(KeyEvent.ACTION_DOWN, it) }
+                delay(48)
+                attackButtons.forEach { retroView.sendKeyEvent(KeyEvent.ACTION_UP, it) }
+                retroView.sendKeyEvent(KeyEvent.ACTION_UP, dirHorizontal)
+            } finally {
+                isMacroRunning = false
+            }
+        }
+    }
+
+    private fun triggerChordMacro(buttons: List<Int>) {
+        if (isMacroRunning) return
+        isMacroRunning = true
+        lifecycleScope.launch {
+            try {
+                buttons.forEach { retroView.sendKeyEvent(KeyEvent.ACTION_DOWN, it) }
+                delay(48)
+                buttons.forEach { retroView.sendKeyEvent(KeyEvent.ACTION_UP, it) }
+            } finally {
+                isMacroRunning = false
+            }
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        backupSavesToUserFolder()
+    }
+
+    private fun backupSavesToUserFolder() {
+        val prefs = getSharedPreferences("jojo_launcher_prefs", Context.MODE_PRIVATE)
+        val uriStr = prefs.getString("save_tree_uri", null) ?: return
+        val tree = DocumentFile.fromTreeUri(this, Uri.parse(uriStr)) ?: return
+        val saveDir = File(filesDir, "saves")
+        saveDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.length() > 0) {
+                val existing = tree.findFile(file.name)
+                val targetDoc = existing ?: tree.createFile("application/octet-stream", file.name)
+                targetDoc?.uri?.let { outUri ->
+                    contentResolver.openOutputStream(outUri, "wt")?.use { output ->
+                        FileInputStream(file).use { input -> input.copyTo(output) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun enableFullScreen() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            hide(WindowInsetsCompat.Type.systemBars())
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+    }
+}
