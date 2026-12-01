@@ -27,6 +27,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
@@ -277,25 +278,30 @@ class MainActivity : AppCompatActivity() {
         descText.text = "Memvalidasi struktur romset FBNeo dari $rawName..."
 
         lifecycleScope.launch(Dispatchers.IO) {
+            val tempInput = File(cacheDir, "import_temp.zip")
             try {
-                val tempInput = File(cacheDir, "import_temp.zip")
                 contentResolver.openInputStream(uri)?.use { input ->
                     FileOutputStream(tempInput).use { output ->
                         input.copyTo(output, bufferSize = 65536)
                     }
                 }
 
-                // Inspect entries inside ZIP to prevent "Romset is unknown"
+                // Inspect entries safely using ZipFile (handles duplicate & nested entries)
                 val entryNames = mutableListOf<String>()
                 var hasNestedFolders = false
-                ZipInputStream(FileInputStream(tempInput)).use { zis ->
-                    var entry = zis.nextEntry
-                    while (entry != null) {
+                var hasDuplicateNames = false
+                val checkSet = HashSet<String>()
+
+                ZipFile(tempInput).use { zipFile ->
+                    val entries = zipFile.entries()
+                    while (entries.hasMoreElements()) {
+                        val entry = entries.nextElement()
                         if (!entry.isDirectory) {
                             entryNames.add(entry.name)
                             if (entry.name.contains("/")) hasNestedFolders = true
+                            val flat = entry.name.substringAfterLast('/').lowercase()
+                            if (!checkSet.add(flat)) hasDuplicateNames = true
                         }
-                        entry = zis.nextEntry
                     }
                 }
 
@@ -334,32 +340,36 @@ class MainActivity : AppCompatActivity() {
                     return@launch
                 }
 
-                // Determine exact canonical FBNeo romset filename
                 val canonicalName = resolveCanonicalFbneoName(rawName, lowerEntries)
 
                 val romDir = File(filesDir, "roms").apply { mkdirs() }
                 romDir.listFiles()?.forEach { it.delete() }
                 val destFile = File(romDir, canonicalName)
 
-                if (hasNestedFolders) {
-                    // Flatten nested folder inside ZIP so FBNeo sees ROM files at root
-                    ZipInputStream(FileInputStream(tempInput)).use { zis ->
+                if (hasNestedFolders || hasDuplicateNames) {
+                    // Deduplicate and flatten entries safely so ZipException never occurs
+                    ZipFile(tempInput).use { zipFile ->
+                        val allEntries = zipFile.entries().toList()
+                            .filter { !it.isDirectory }
+                            // Prioritize root-level files first before subfolder clone files
+                            .sortedBy { if (it.name.contains("/")) 1 else 0 }
+
+                        val writtenNames = HashSet<String>()
                         ZipOutputStream(FileOutputStream(destFile)).use { zos ->
                             val buf = ByteArray(65536)
-                            var entry = zis.nextEntry
-                            while (entry != null) {
-                                if (!entry.isDirectory) {
-                                    val flatName = entry.name.substringAfterLast('/')
-                                    if (flatName.isNotEmpty()) {
-                                        zos.putNextEntry(ZipEntry(flatName))
-                                        var len: Int
-                                        while (zis.read(buf).also { len = it } > 0) {
-                                            zos.write(buf, 0, len)
-                                        }
-                                        zos.closeEntry()
+                            for (entry in allEntries) {
+                                val flatName = entry.name.substringAfterLast('/')
+                                if (flatName.isEmpty()) continue
+                                if (!writtenNames.add(flatName.lowercase())) continue
+
+                                zos.putNextEntry(ZipEntry(flatName))
+                                zipFile.getInputStream(entry).use { input ->
+                                    var len: Int
+                                    while (input.read(buf).also { len = it } > 0) {
+                                        zos.write(buf, 0, len)
                                     }
                                 }
-                                entry = zis.nextEntry
+                                zos.closeEntry()
                             }
                         }
                     }
@@ -380,6 +390,7 @@ class MainActivity : AppCompatActivity() {
                     updateUI()
                 }
             } catch (e: Exception) {
+                tempInput.delete()
                 withContext(Dispatchers.Main) {
                     progressBar.visibility = View.GONE
                     primaryBtn.isEnabled = true
@@ -397,7 +408,6 @@ class MainActivity : AppCompatActivity() {
         )
         val cleanBase = rawFileName.substringBeforeLast('.').lowercase()
 
-        // 1. Check if filename starts with or contains an exact FBNeo romset key
         for (set in knownSets) {
             if (cleanBase == set || cleanBase.startsWith("$set ") ||
                 cleanBase.startsWith("${set}_") || cleanBase.startsWith("$set(")
@@ -406,13 +416,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // 2. Inspect internal ROM filenames (e.g. cap-jjk-1.chd or 990927 / 990913 / 981202)
         if (internalFiles.any { it.contains("990927") || it.contains("jojobanr1") }) return "jojobanr1.zip"
         if (internalFiles.any { it.contains("990913") || it.contains("jojoban") }) return "jojoban.zip"
         if (internalFiles.any { it.contains("981202") || it.contains("jojon") }) return "jojon.zip"
 
-        // 3. Default to jojoba.zip if user renamed the zip (e.g. "JoJo Heritage.zip" or "jojoba (1).zip")
-        if (cleanBase.contains("jojo")) {
+        if (cleanBase.contains("jojo") || internalFiles.any { it.startsWith("jojoba") }) {
             return if (cleanBase.contains("venture")) "jojo.zip" else "jojoba.zip"
         }
 
