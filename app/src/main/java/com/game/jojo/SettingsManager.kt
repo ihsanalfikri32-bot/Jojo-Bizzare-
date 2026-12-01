@@ -13,14 +13,13 @@ object SettingsManager {
 
     private const val KEY_HUD_ALPHA = "hud_alpha"
     private const val KEY_HUD_SCALE = "hud_scale"
-    private const val KEY_DPAD_X = "dpad_x"
-    private const val KEY_DPAD_Y = "dpad_y"
-    private const val KEY_CORE_X = "core_x"
-    private const val KEY_CORE_Y = "core_y"
-    private const val KEY_SKILL_X = "skill_x"
-    private const val KEY_SKILL_Y = "skill_y"
-    private const val KEY_TOP_X = "top_x"
-    private const val KEY_TOP_Y = "top_y"
+
+    val ALL_HUD_IDS = listOf(
+        "DPAD",
+        "BTN_L", "BTN_M", "BTN_H", "BTN_S",
+        "BTN_ROLL", "BTN_TANDEM", "BTN_RUSH", "BTN_SUPER",
+        "BTN_COIN", "BTN_START", "BTN_TURBO", "BTN_MENU"
+    )
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -45,44 +44,68 @@ object SettingsManager {
     fun setHapticEnabled(context: Context, enabled: Boolean) =
         prefs(context).edit().putBoolean(KEY_HAPTIC, enabled).apply()
 
-    fun getHudAlpha(context: Context): Float = prefs(context).getFloat(KEY_HUD_ALPHA, 0.55f)
-    fun setHudAlpha(context: Context, alpha: Float) =
-        prefs(context).edit().putFloat(KEY_HUD_ALPHA, alpha.coerceIn(0.20f, 0.95f)).apply()
-
-    fun getHudScale(context: Context): Float = prefs(context).getFloat(KEY_HUD_SCALE, 1.0f)
-    fun setHudScale(context: Context, scale: Float) =
-        prefs(context).edit().putFloat(KEY_HUD_SCALE, scale.coerceIn(0.75f, 1.35f)).apply()
-
-    fun getPos(context: Context, group: String): Pair<Float, Float> {
-        val p = prefs(context)
-        return when (group) {
-            "DPAD" -> p.getFloat(KEY_DPAD_X, -1f) to p.getFloat(KEY_DPAD_Y, -1f)
-            "CORE" -> p.getFloat(KEY_CORE_X, -1f) to p.getFloat(KEY_CORE_Y, -1f)
-            "SKILL" -> p.getFloat(KEY_SKILL_X, -1f) to p.getFloat(KEY_SKILL_Y, -1f)
-            "TOP" -> p.getFloat(KEY_TOP_X, -1f) to p.getFloat(KEY_TOP_Y, -1f)
-            else -> -1f to -1f
-        }
-    }
-
-    fun savePos(context: Context, group: String, x: Float, y: Float) {
-        val ed = prefs(context).edit()
-        when (group) {
-            "DPAD" -> ed.putFloat(KEY_DPAD_X, x).putFloat(KEY_DPAD_Y, y)
-            "CORE" -> ed.putFloat(KEY_CORE_X, x).putFloat(KEY_CORE_Y, y)
-            "SKILL" -> ed.putFloat(KEY_SKILL_X, x).putFloat(KEY_SKILL_Y, y)
-            "TOP" -> ed.putFloat(KEY_TOP_X, x).putFloat(KEY_TOP_Y, y)
-        }
+    // Global defaults & batch setters (used by SettingsActivity)
+    fun getHudAlpha(context: Context): Float = prefs(context).getFloat(KEY_HUD_ALPHA, 0.65f)
+    fun setHudAlpha(context: Context, alpha: Float) {
+        val clamped = alpha.coerceIn(0.15f, 1.0f)
+        val ed = prefs(context).edit().putFloat(KEY_HUD_ALPHA, clamped)
+        ALL_HUD_IDS.forEach { id -> ed.putFloat("hud_alpha_$id", clamped) }
         ed.apply()
     }
 
-    fun resetHudLayout(context: Context) {
+    fun getHudScale(context: Context): Float = prefs(context).getFloat(KEY_HUD_SCALE, 1.0f)
+    fun setHudScale(context: Context, scale: Float) {
+        val clamped = scale.coerceIn(0.70f, 1.50f)
+        val ed = prefs(context).edit().putFloat(KEY_HUD_SCALE, clamped)
+        ALL_HUD_IDS.forEach { id -> ed.putFloat("hud_scale_$id", clamped) }
+        ed.apply()
+    }
+
+    // Per-button / per-icon position, scale, and opacity
+    fun getControlPos(context: Context, id: String): Pair<Float, Float> {
+        val p = prefs(context)
+        return p.getFloat("hud_x_$id", -1f) to p.getFloat("hud_y_$id", -1f)
+    }
+
+    fun saveControlPos(context: Context, id: String, x: Float, y: Float) {
         prefs(context).edit()
-            .remove(KEY_DPAD_X).remove(KEY_DPAD_Y)
-            .remove(KEY_CORE_X).remove(KEY_CORE_Y)
-            .remove(KEY_SKILL_X).remove(KEY_SKILL_Y)
-            .remove(KEY_TOP_X).remove(KEY_TOP_Y)
-            .putFloat(KEY_HUD_SCALE, 1.0f)
-            .putFloat(KEY_HUD_ALPHA, 0.55f)
+            .putFloat("hud_x_$id", x)
+            .putFloat("hud_y_$id", y)
+            .apply()
+    }
+
+    fun getControlScale(context: Context, id: String): Float {
+        val p = prefs(context)
+        return p.getFloat("hud_scale_$id", getHudScale(context)).coerceIn(0.70f, 1.50f)
+    }
+
+    fun saveControlScale(context: Context, id: String, scale: Float) {
+        prefs(context).edit()
+            .putFloat("hud_scale_$id", scale.coerceIn(0.70f, 1.50f))
+            .apply()
+    }
+
+    fun getControlAlpha(context: Context, id: String): Float {
+        val p = prefs(context)
+        return p.getFloat("hud_alpha_$id", getHudAlpha(context)).coerceIn(0.15f, 1.0f)
+    }
+
+    fun saveControlAlpha(context: Context, id: String, alpha: Float) {
+        prefs(context).edit()
+            .putFloat("hud_alpha_$id", alpha.coerceIn(0.15f, 1.0f))
+            .apply()
+    }
+
+    fun resetHudLayout(context: Context) {
+        val ed = prefs(context).edit()
+        ALL_HUD_IDS.forEach { id ->
+            ed.remove("hud_x_$id")
+            ed.remove("hud_y_$id")
+            ed.remove("hud_scale_$id")
+            ed.remove("hud_alpha_$id")
+        }
+        ed.putFloat(KEY_HUD_SCALE, 1.0f)
+            .putFloat(KEY_HUD_ALPHA, 0.65f)
             .apply()
     }
 }

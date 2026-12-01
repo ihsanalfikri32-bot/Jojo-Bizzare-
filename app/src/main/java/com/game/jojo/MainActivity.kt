@@ -16,6 +16,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.lifecycleScope
@@ -23,7 +24,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 class MainActivity : AppCompatActivity() {
 
@@ -218,8 +223,8 @@ class MainActivity : AppCompatActivity() {
             }
             romFile == null -> {
                 stepBadge.text = "JOJO BIZZARE • LANGKAH 2 DARI 2"
-                titleText.text = "Pilih File Game (.zip)"
-                descText.text = "Mesin FinalBurn Neo sudah tertanam. Pilih file jojoba.zip atau jojoban.zip untuk diinstal otomatis ke data aplikasi."
+                titleText.text = "Pilih File ROM Arcade (.zip)"
+                descText.text = "Pilih file ROM FBNeo CPS-3 asli (jojoba.zip atau jojoban.zip). Jangan diekstrak dan bukan ISO PS1/Dreamcast."
                 statusBox.visibility = View.VISIBLE
                 statusBox.text = "✓ Folder Save: Diizinkan\n• File Game: Belum diimpor"
                 secondaryBtn.visibility = View.VISIBLE
@@ -236,7 +241,7 @@ class MainActivity : AppCompatActivity() {
                 descText.text = "Data game telah terpasang di penyimpanan aplikasi dan siap dijalankan."
                 statusBox.visibility = View.VISIBLE
                 statusBox.text = "✓ Mesin: FinalBurn Neo (Tertanam)\n" +
-                    "✓ Game: ${romFile.name} ($sizeMb)\n" +
+                    "✓ Romset: ${romFile.name} ($sizeMb)\n" +
                     "✓ Tampilan: Resolusi $resPct% • Rasio $ratio\n" +
                     "✓ Cheat Aktif: $activeCheatsCount fitur"
                 primaryBtn.isEnabled = true
@@ -260,34 +265,118 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun installRomFromUri(uri: Uri) {
-        val fileName = getFileName(uri) ?: "jojoba.zip"
-        if (!fileName.lowercase().endsWith(".zip")) {
+        val rawName = getFileName(uri) ?: "jojoba.zip"
+        if (!rawName.lowercase().endsWith(".zip")) {
             Toast.makeText(this, "Harap pilih file arsip berformat .zip!", Toast.LENGTH_LONG).show()
             return
         }
 
         progressBar.visibility = View.VISIBLE
         primaryBtn.isEnabled = false
-        primaryBtn.text = "MENGINSTAL GAME..."
-        descText.text = "Menyalin $fileName ke dalam data aplikasi. Mohon tunggu sebentar..."
+        primaryBtn.text = "MEMERIKSA & MENGINSTAL..."
+        descText.text = "Memvalidasi struktur romset FBNeo dari $rawName..."
 
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                val romDir = File(filesDir, "roms").apply { mkdirs() }
-                romDir.listFiles()?.forEach { it.delete() }
-                val destFile = File(romDir, fileName)
-
+                val tempInput = File(cacheDir, "import_temp.zip")
                 contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(destFile).use { output ->
+                    FileOutputStream(tempInput).use { output ->
                         input.copyTo(output, bufferSize = 65536)
                     }
                 }
+
+                // Inspect entries inside ZIP to prevent "Romset is unknown"
+                val entryNames = mutableListOf<String>()
+                var hasNestedFolders = false
+                ZipInputStream(FileInputStream(tempInput)).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        if (!entry.isDirectory) {
+                            entryNames.add(entry.name)
+                            if (entry.name.contains("/")) hasNestedFolders = true
+                        }
+                        entry = zis.nextEntry
+                    }
+                }
+
+                if (entryNames.isEmpty()) {
+                    tempInput.delete()
+                    withContext(Dispatchers.Main) {
+                        progressBar.visibility = View.GONE
+                        primaryBtn.isEnabled = true
+                        showRomErrorDialog("File ZIP Kosong", "Arsip ZIP yang dipilih tidak berisi file game di dalamnya.")
+                        updateUI()
+                    }
+                    return@launch
+                }
+
+                val lowerEntries = entryNames.map { it.substringAfterLast('/').lowercase() }
+                val isConsoleDisc = lowerEntries.any {
+                    it.endsWith(".bin") || it.endsWith(".cue") || it.endsWith(".iso") ||
+                        it.endsWith(".img") || it.endsWith(".pbp") || it.endsWith(".chd")
+                }
+
+                if (isConsoleDisc) {
+                    tempInput.delete()
+                    withContext(Dispatchers.Main) {
+                        progressBar.visibility = View.GONE
+                        primaryBtn.isEnabled = true
+                        showRomErrorDialog(
+                            "Format ROM Tidak Cocok (Bukan FBNeo)",
+                            "File ZIP ini berisi file ISO/BIN/CUE (versi PS1 atau Dreamcast).\n\n" +
+                                "Mesin FinalBurn Neo membutuhkan ROM Arcade CPS-3 asli:\n" +
+                                "• jojoba.zip (JoJo's Bizarre Adventure: Heritage for the Future)\n" +
+                                "• jojoban.zip (Versi Jepang No-CD)\n" +
+                                "• jojo.zip (JoJo's Venture)"
+                        )
+                        updateUI()
+                    }
+                    return@launch
+                }
+
+                // Determine exact canonical FBNeo romset filename
+                val canonicalName = resolveCanonicalFbneoName(rawName, lowerEntries)
+
+                val romDir = File(filesDir, "roms").apply { mkdirs() }
+                romDir.listFiles()?.forEach { it.delete() }
+                val destFile = File(romDir, canonicalName)
+
+                if (hasNestedFolders) {
+                    // Flatten nested folder inside ZIP so FBNeo sees ROM files at root
+                    ZipInputStream(FileInputStream(tempInput)).use { zis ->
+                        ZipOutputStream(FileOutputStream(destFile)).use { zos ->
+                            val buf = ByteArray(65536)
+                            var entry = zis.nextEntry
+                            while (entry != null) {
+                                if (!entry.isDirectory) {
+                                    val flatName = entry.name.substringAfterLast('/')
+                                    if (flatName.isNotEmpty()) {
+                                        zos.putNextEntry(ZipEntry(flatName))
+                                        var len: Int
+                                        while (zis.read(buf).also { len = it } > 0) {
+                                            zos.write(buf, 0, len)
+                                        }
+                                        zos.closeEntry()
+                                    }
+                                }
+                                entry = zis.nextEntry
+                            }
+                        }
+                    }
+                } else {
+                    tempInput.copyTo(destFile, overwrite = true)
+                }
+                tempInput.delete()
 
                 prefs.edit().putString("installed_rom_path", destFile.absolutePath).apply()
 
                 withContext(Dispatchers.Main) {
                     progressBar.visibility = View.GONE
-                    Toast.makeText(this@MainActivity, "Instalasi game selesai!", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Romset $canonicalName siap dimainkan!",
+                        Toast.LENGTH_SHORT
+                    ).show()
                     updateUI()
                 }
             } catch (e: Exception) {
@@ -299,6 +388,43 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun resolveCanonicalFbneoName(rawFileName: String, internalFiles: List<String>): String {
+        val knownSets = listOf(
+            "jojobanr1", "jojobaner1", "jojoban", "jojoba",
+            "jojonr1", "jojonr2", "jojon", "jojo"
+        )
+        val cleanBase = rawFileName.substringBeforeLast('.').lowercase()
+
+        // 1. Check if filename starts with or contains an exact FBNeo romset key
+        for (set in knownSets) {
+            if (cleanBase == set || cleanBase.startsWith("$set ") ||
+                cleanBase.startsWith("${set}_") || cleanBase.startsWith("$set(")
+            ) {
+                return "$set.zip"
+            }
+        }
+
+        // 2. Inspect internal ROM filenames (e.g. cap-jjk-1.chd or 990927 / 990913 / 981202)
+        if (internalFiles.any { it.contains("990927") || it.contains("jojobanr1") }) return "jojobanr1.zip"
+        if (internalFiles.any { it.contains("990913") || it.contains("jojoban") }) return "jojoban.zip"
+        if (internalFiles.any { it.contains("981202") || it.contains("jojon") }) return "jojon.zip"
+
+        // 3. Default to jojoba.zip if user renamed the zip (e.g. "JoJo Heritage.zip" or "jojoba (1).zip")
+        if (cleanBase.contains("jojo")) {
+            return if (cleanBase.contains("venture")) "jojo.zip" else "jojoba.zip"
+        }
+
+        return rawFileName.lowercase()
+    }
+
+    private fun showRomErrorDialog(title: String, message: String) {
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton("MENGERTI", null)
+            .show()
     }
 
     private fun hasSavePermission(): Boolean {

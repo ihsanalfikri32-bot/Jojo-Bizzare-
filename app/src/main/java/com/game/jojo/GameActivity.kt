@@ -39,15 +39,21 @@ import java.io.FileOutputStream
 
 class GameActivity : AppCompatActivity() {
 
+    private data class HudControlSpec(
+        val id: String,
+        val displayName: String,
+        val view: View,
+        val widthDp: Int,
+        val heightDp: Int
+    )
+
     private lateinit var retroView: GLRetroView
     private lateinit var hudContainer: FrameLayout
     private var editOverlay: FrameLayout? = null
 
-    private lateinit var dpadGroup: GlassDpadView
-    private lateinit var coreGroup: LinearLayout
-    private lateinit var skillGroup: LinearLayout
-    private lateinit var topGroup: LinearLayout
+    private lateinit var dpadView: GlassDpadView
     private val allHudButtons = mutableListOf<GlassHudButton>()
+    private val controlSpecs = mutableListOf<HudControlSpec>()
 
     private var isMacroRunning = false
     private var isEditHudMode = false
@@ -98,7 +104,7 @@ class GameActivity : AppCompatActivity() {
             Gravity.CENTER
         ))
 
-        hudContainer = buildModernTransparentHud()
+        hudContainer = buildIndividualTransparentHud()
         root.addView(hudContainer, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
@@ -154,7 +160,7 @@ class GameActivity : AppCompatActivity() {
     private fun applyGraphicsAndAudioSettings() {
         retroView.audioEnabled = SettingsManager.isAudioEnabled(this)
         hapticEnabled = SettingsManager.isHapticEnabled(this)
-        dpadGroup.hapticEnabled = hapticEnabled
+        dpadView.hapticEnabled = hapticEnabled
         allHudButtons.forEach { it.hapticEnabled = hapticEnabled }
 
         val parentW = (retroView.parent as? View)?.width ?: resources.displayMetrics.widthPixels
@@ -190,12 +196,57 @@ class GameActivity : AppCompatActivity() {
         } catch (_: Exception) {
         }
 
-        hudContainer.alpha = SettingsManager.getHudAlpha(this)
-        val hudScale = SettingsManager.getHudScale(this)
-        listOf(dpadGroup, coreGroup, skillGroup).forEach { group ->
-            group.scaleX = hudScale
-            group.scaleY = hudScale
+        // Apply individual scale & opacity per icon/button
+        hudContainer.alpha = 1.0f
+        controlSpecs.forEach { spec ->
+            val s = SettingsManager.getControlScale(this, spec.id)
+            val a = SettingsManager.getControlAlpha(this, spec.id)
+            spec.view.scaleX = s
+            spec.view.scaleY = s
+            spec.view.alpha = a
         }
+    }
+
+    private fun getDefaultPositionsMap(): Map<String, Pair<Float, Float>> {
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Float = v * density
+        val parentW = hudContainer.width.toFloat()
+        val parentH = hudContainer.height.toFloat()
+
+        // Top pill row: COIN (68), START (68), 1X (58), MENU (68) with 8dp gap
+        val totalTopW = dp(68 + 8 + 68 + 8 + 58 + 8 + 68)
+        val topStartX = ((parentW - totalTopW) / 2f).coerceAtLeast(dp(8))
+        val topY = dp(10)
+
+        // Core attack row (bottom-right): L (60), M (60), H (60), S (64) with 11dp gap
+        val coreBottomY = parentH - dp(60) - dp(20)
+        val btnSX = parentW - dp(24) - dp(64)
+        val btnHX = btnSX - dp(11) - dp(60)
+        val btnMX = btnHX - dp(11) - dp(60)
+        val btnLX = btnMX - dp(11) - dp(60)
+
+        // Skill macro row (above core row): ROLL (54), TANDEM (54), RUSH (54), SUPER (56) with 10dp gap
+        val skillBottomY = parentH - dp(54) - dp(96)
+        val superX = parentW - dp(24) - dp(56)
+        val rushX = superX - dp(10) - dp(54)
+        val tandemX = rushX - dp(10) - dp(54)
+        val rollX = tandemX - dp(10) - dp(54)
+
+        return mapOf(
+            "DPAD" to (dp(24) to (parentH - dp(154) - dp(22))),
+            "BTN_L" to (btnLX to coreBottomY),
+            "BTN_M" to (btnMX to coreBottomY),
+            "BTN_H" to (btnHX to coreBottomY),
+            "BTN_S" to (btnSX to (parentH - dp(64) - dp(18))),
+            "BTN_ROLL" to (rollX to skillBottomY),
+            "BTN_TANDEM" to (tandemX to skillBottomY),
+            "BTN_RUSH" to (rushX to skillBottomY),
+            "BTN_SUPER" to (superX to (parentH - dp(56) - dp(95))),
+            "BTN_COIN" to (topStartX to topY),
+            "BTN_START" to ((topStartX + dp(76)) to topY),
+            "BTN_TURBO" to ((topStartX + dp(152)) to topY),
+            "BTN_MENU" to ((topStartX + dp(218)) to topY)
+        )
     }
 
     private fun applySavedHudPositions() {
@@ -203,67 +254,50 @@ class GameActivity : AppCompatActivity() {
         val parentH = hudContainer.height.toFloat()
         if (parentW <= 0f || parentH <= 0f) return
 
-        fun placeGroup(view: View, groupKey: String) {
-            val (savedX, savedY) = SettingsManager.getPos(this, groupKey)
-            if (savedX >= 0f && savedY >= 0f) {
-                view.x = savedX.coerceIn(0f, (parentW - view.width).coerceAtLeast(0f))
-                view.y = savedY.coerceIn(0f, (parentH - view.height).coerceAtLeast(0f))
-            }
-        }
+        val defaults = getDefaultPositionsMap()
+        controlSpecs.forEach { spec ->
+            val (savedX, savedY) = SettingsManager.getControlPos(this, spec.id)
+            val (defX, defY) = defaults[spec.id] ?: (0f to 0f)
+            val targetX = if (savedX >= 0f) savedX else defX
+            val targetY = if (savedY >= 0f) savedY else defY
 
-        placeGroup(dpadGroup, "DPAD")
-        placeGroup(coreGroup, "CORE")
-        placeGroup(skillGroup, "SKILL")
-        placeGroup(topGroup, "TOP")
-    }
+            val w = if (spec.view.width > 0) spec.view.width.toFloat() else (spec.widthDp * resources.displayMetrics.density)
+            val h = if (spec.view.height > 0) spec.view.height.toFloat() else (spec.heightDp * resources.displayMetrics.density)
 
-    private fun resetGroupsToDefaultPositions() {
-        val density = resources.displayMetrics.density
-        fun dp(v: Int): Float = v * density
-        val parentW = hudContainer.width.toFloat()
-        val parentH = hudContainer.height.toFloat()
-        if (parentW <= 0f || parentH <= 0f) return
-
-        topGroup.x = (parentW - topGroup.width) / 2f
-        topGroup.y = dp(8)
-
-        dpadGroup.x = dp(24)
-        dpadGroup.y = parentH - dpadGroup.height - dp(22)
-
-        coreGroup.x = parentW - coreGroup.width - dp(24)
-        coreGroup.y = parentH - coreGroup.height - dp(20)
-
-        skillGroup.x = parentW - skillGroup.width - dp(24)
-        skillGroup.y = parentH - skillGroup.height - dp(98)
-
-        listOf(dpadGroup, coreGroup, skillGroup).forEach {
-            it.scaleX = 1.0f
-            it.scaleY = 1.0f
+            spec.view.x = targetX.coerceIn(0f, (parentW - w).coerceAtLeast(0f))
+            spec.view.y = targetY.coerceIn(0f, (parentH - h).coerceAtLeast(0f))
         }
     }
 
-    private fun buildModernTransparentHud(): FrameLayout {
+    private fun resetAllControlsToDefaults() {
+        val defaults = getDefaultPositionsMap()
+        controlSpecs.forEach { spec ->
+            val (defX, defY) = defaults[spec.id] ?: (0f to 0f)
+            spec.view.x = defX
+            spec.view.y = defY
+            spec.view.scaleX = 1.0f
+            spec.view.scaleY = 1.0f
+            spec.view.alpha = 0.65f
+        }
+    }
+
+    private fun buildIndividualTransparentHud(): FrameLayout {
         val hud = FrameLayout(this)
         val density = resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
         allHudButtons.clear()
+        controlSpecs.clear()
 
         val sendKey = { action: Int, code: Int -> retroView.sendKeyEvent(action, code) }
 
-        val topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+        fun registerControl(id: String, name: String, view: View, wDp: Int, hDp: Int) {
+            controlSpecs.add(HudControlSpec(id, name, view, wDp, hDp))
+            hud.addView(view, FrameLayout.LayoutParams(dp(wDp), dp(hDp)))
         }
-        topBar.addView(
-            HudPillFactory.createGlassPill(this, "COIN", BTN_COIN, { isEditHudMode }, { hapticEnabled }, sendKey),
-            LinearLayout.LayoutParams(dp(68), dp(28)).apply { marginEnd = dp(8) }
-        )
-        topBar.addView(
-            HudPillFactory.createGlassPill(this, "START", BTN_START, { isEditHudMode }, { hapticEnabled }, sendKey),
-            LinearLayout.LayoutParams(dp(68), dp(28)).apply { marginEnd = dp(8) }
-        )
 
+        // 1. Top utility pills (each individually movable/resizable/opacity)
+        val coinPill = HudPillFactory.createGlassPill(this, "COIN", BTN_COIN, { isEditHudMode }, { hapticEnabled }, sendKey)
+        val startPill = HudPillFactory.createGlassPill(this, "START", BTN_START, { isEditHudMode }, { hapticEnabled }, sendKey)
         val turboPill = HudPillFactory.createGlassPill(this, "1X", -1, { isEditHudMode }, { hapticEnabled }, sendKey).apply {
             setOnClickListener {
                 if (isEditHudMode) return@setOnClickListener
@@ -273,34 +307,24 @@ class GameActivity : AppCompatActivity() {
                 if (hapticEnabled) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             }
         }
-        topBar.addView(turboPill, LinearLayout.LayoutParams(dp(58), dp(28)).apply { marginEnd = dp(8) })
-
         val menuPill = HudPillFactory.createGlassPill(this, "MENU", -1, { isEditHudMode }, { hapticEnabled }, sendKey).apply {
             setOnClickListener {
                 if (!isEditHudMode) showInGameQuickMenu()
             }
         }
-        topBar.addView(menuPill, LinearLayout.LayoutParams(dp(68), dp(28)))
 
-        topGroup = topBar
-        hud.addView(topGroup, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        ).apply { topMargin = dp(8) })
+        registerControl("BTN_COIN", "COIN", coinPill, 68, 28)
+        registerControl("BTN_START", "START", startPill, 68, 28)
+        registerControl("BTN_TURBO", "SPEED 1X/2X", turboPill, 58, 28)
+        registerControl("BTN_MENU", "MENU", menuPill, 68, 28)
 
-        dpadGroup = GlassDpadView(this).apply {
+        // 2. D-Pad
+        dpadView = GlassDpadView(this).apply {
             onDirectionKey = sendKey
         }
-        hud.addView(dpadGroup, FrameLayout.LayoutParams(dp(154), dp(154), Gravity.BOTTOM or Gravity.START).apply {
-            marginStart = dp(24)
-            bottomMargin = dp(22)
-        })
+        registerControl("DPAD", "D-PAD", dpadView, 154, 154)
 
-        val skillRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
+        // 3. Skill shortcut icons (each individual)
         val rollBtn = GlassHudButton(this, "ROLL", HudIconType.ROLL, "btn_roll", isSkill = true) { _ ->
             triggerChordMacro(listOf(BTN_LIGHT, BTN_MEDIUM, BTN_HEAVY))
         }
@@ -315,45 +339,22 @@ class GameActivity : AppCompatActivity() {
         }
         allHudButtons.addAll(listOf(rollBtn, tandemBtn, rushBtn, superBtn))
 
-        skillRow.addView(rollBtn, LinearLayout.LayoutParams(dp(54), dp(54)).apply { marginEnd = dp(10) })
-        skillRow.addView(tandemBtn, LinearLayout.LayoutParams(dp(54), dp(54)).apply { marginEnd = dp(10) })
-        skillRow.addView(rushBtn, LinearLayout.LayoutParams(dp(54), dp(54)).apply { marginEnd = dp(10) })
-        skillRow.addView(superBtn, LinearLayout.LayoutParams(dp(56), dp(56)))
+        registerControl("BTN_ROLL", "ICON ROLL", rollBtn, 54, 54)
+        registerControl("BTN_TANDEM", "ICON TANDEM", tandemBtn, 54, 54)
+        registerControl("BTN_RUSH", "ICON RUSH", rushBtn, 54, 54)
+        registerControl("BTN_SUPER", "ICON SUPER", superBtn, 56, 56)
 
-        skillGroup = skillRow
-        hud.addView(skillGroup, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.END
-        ).apply {
-            marginEnd = dp(24)
-            bottomMargin = dp(98)
-        })
-
-        val coreRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
+        // 4. Core CPS-3 buttons L, M, H, S (each individual)
         val btnL = createCoreButton("L", HudIconType.LIGHT, "btn_l", BTN_LIGHT)
         val btnM = createCoreButton("M", HudIconType.MEDIUM, "btn_m", BTN_MEDIUM)
         val btnH = createCoreButton("H", HudIconType.HEAVY, "btn_h", BTN_HEAVY)
         val btnS = createCoreButton("S", HudIconType.STAND, "btn_s", BTN_STAND)
         allHudButtons.addAll(listOf(btnL, btnM, btnH, btnS))
 
-        coreRow.addView(btnL, LinearLayout.LayoutParams(dp(60), dp(60)).apply { marginEnd = dp(11) })
-        coreRow.addView(btnM, LinearLayout.LayoutParams(dp(60), dp(60)).apply { marginEnd = dp(11) })
-        coreRow.addView(btnH, LinearLayout.LayoutParams(dp(60), dp(60)).apply { marginEnd = dp(11) })
-        coreRow.addView(btnS, LinearLayout.LayoutParams(dp(64), dp(64)))
-
-        coreGroup = coreRow
-        hud.addView(coreGroup, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.END
-        ).apply {
-            marginEnd = dp(24)
-            bottomMargin = dp(20)
-        })
+        registerControl("BTN_L", "TOMBOL L", btnL, 60, 60)
+        registerControl("BTN_M", "TOMBOL M", btnM, 60, 60)
+        registerControl("BTN_H", "TOMBOL H", btnH, 60, 60)
+        registerControl("BTN_S", "TOMBOL S", btnS, 64, 64)
 
         return hud
     }
@@ -368,7 +369,7 @@ class GameActivity : AppCompatActivity() {
 
     private fun setHudEditFlag(editing: Boolean) {
         isEditHudMode = editing
-        dpadGroup.isEditMode = editing
+        dpadView.isEditMode = editing
         allHudButtons.forEach { it.isEditMode = editing }
     }
 
@@ -377,7 +378,7 @@ class GameActivity : AppCompatActivity() {
             "Cheat & Unlock All Characters",
             "Quick Save State (Simpan Posisi)",
             "Quick Load State (Muat Posisi)",
-            "Atur Tata Letak Tombol (Edit HUD)",
+            "Atur Tata Letak Per Tombol (Posisi, Ukuran & Opacity)",
             "Pengaturan Resolusi & Grafis",
             "Reset Permainan",
             "Keluar ke Launcher"
@@ -492,119 +493,165 @@ class GameActivity : AppCompatActivity() {
         fun dp(v: Int): Int = (v * density).toInt()
 
         val overlay = FrameLayout(this)
-        val editableGroups = listOf<Pair<String, View>>(
-            "DPAD" to dpadGroup,
-            "CORE" to coreGroup,
-            "SKILL" to skillGroup,
-            "TOP" to topGroup
-        )
-        val handles = mutableListOf<Pair<View, View>>()
+        var selectedSpec: HudControlSpec = controlSpecs.firstOrNull { it.id == "BTN_L" } ?: controlSpecs.first()
+        var applyToAllMode = false
+        var isSyncingSliders = false
 
-        editableGroups.forEach { (key, group) ->
-            val handle = View(this).apply {
-                x = group.x
-                y = group.y
-                scaleX = group.scaleX
-                scaleY = group.scaleY
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#26D4AF37"))
-                    cornerRadius = dp(16).toFloat()
-                    setStroke(dp(2), Color.parseColor("#D4AF37"))
+        val handleMap = mutableMapOf<String, View>()
+
+        val selectedLabel = TextView(this).apply {
+            text = "DIPILIH: ${selectedSpec.displayName}"
+            textSize = 11.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#FFD700"))
+        }
+
+        val sizeLabel = TextView(this).apply {
+            textSize = 10.5f
+            setTextColor(Color.WHITE)
+        }
+
+        val opacityLabel = TextView(this).apply {
+            textSize = 10.5f
+            setTextColor(Color.WHITE)
+        }
+
+        val sizeSeek = SeekBar(this).apply { max = 80 }      // 70%..150%
+        val opacitySeek = SeekBar(this).apply { max = 85 }   // 15%..100%
+
+        fun refreshHandleBorders() {
+            handleMap.forEach { (id, handleView) ->
+                val isSelected = applyToAllMode || id == selectedSpec.id
+                handleView.background = GradientDrawable().apply {
+                    setColor(if (isSelected) Color.parseColor("#33D4AF37") else Color.parseColor("#14FFFFFF"))
+                    cornerRadius = dp(14).toFloat()
+                    setStroke(
+                        if (isSelected) dp(2) else dp(1),
+                        if (isSelected) Color.parseColor("#FFD700") else Color.parseColor("#88D4AF37")
+                    )
                 }
             }
-            handles.add(handle to group)
+        }
+
+        fun syncPanelWithSelection() {
+            isSyncingSliders = true
+            val curScale = selectedSpec.view.scaleX
+            val curAlpha = selectedSpec.view.alpha
+            val scalePct = (curScale * 100).toInt().coerceIn(70, 150)
+            val alphaPct = (curAlpha * 100).toInt().coerceIn(15, 100)
+
+            selectedLabel.text = if (applyToAllMode) "MODE: SEMUA TOMBOL" else "DIPILIH: ${selectedSpec.displayName}"
+            sizeLabel.text = "Ukuran: $scalePct%"
+            opacityLabel.text = "Opacity: $alphaPct%"
+            sizeSeek.progress = scalePct - 70
+            opacitySeek.progress = alphaPct - 15
+            refreshHandleBorders()
+            isSyncingSliders = false
+        }
+
+        // Create individual drag handle for EVERY single icon/button
+        controlSpecs.forEach { spec ->
+            val targetView = spec.view
+            val w = if (targetView.width > 0) targetView.width else dp(spec.widthDp)
+            val h = if (targetView.height > 0) targetView.height else dp(spec.heightDp)
+
+            val handle = View(this).apply {
+                x = targetView.x
+                y = targetView.y
+                scaleX = targetView.scaleX
+                scaleY = targetView.scaleY
+            }
+            handleMap[spec.id] = handle
 
             var dX = 0f
             var dY = 0f
             handle.setOnTouchListener { _, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        dX = group.x - event.rawX
-                        dY = group.y - event.rawY
+                        selectedSpec = spec
+                        syncPanelWithSelection()
+                        dX = targetView.x - event.rawX
+                        dY = targetView.y - event.rawY
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        val maxX = (hudContainer.width - group.width).toFloat().coerceAtLeast(0f)
-                        val maxY = (hudContainer.height - group.height).toFloat().coerceAtLeast(0f)
+                        val maxX = (hudContainer.width - w).toFloat().coerceAtLeast(0f)
+                        val maxY = (hudContainer.height - h).toFloat().coerceAtLeast(0f)
                         val newX = (event.rawX + dX).coerceIn(0f, maxX)
                         val newY = (event.rawY + dY).coerceIn(0f, maxY)
-                        group.x = newX
-                        group.y = newY
+                        targetView.x = newX
+                        targetView.y = newY
                         handle.x = newX
                         handle.y = newY
                     }
                     MotionEvent.ACTION_UP -> {
-                        SettingsManager.savePos(this, key, group.x, group.y)
+                        SettingsManager.saveControlPos(this, spec.id, targetView.x, targetView.y)
                     }
                 }
                 true
             }
-            overlay.addView(handle, FrameLayout.LayoutParams(group.width, group.height))
+            overlay.addView(handle, FrameLayout.LayoutParams(w, h))
         }
 
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(8), dp(14), dp(8))
+        // Floating sleek glass control card (also draggable so it never blocks top buttons!)
+        val panelCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(10))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#EE14141E"))
+                setColor(Color.parseColor("#F014141E"))
                 cornerRadius = dp(16).toFloat()
                 setStroke(dp(1), Color.parseColor("#D4AF37"))
             }
         }
 
-        val infoLabel = TextView(this).apply {
-            text = "GESER TOMBOL"
-            textSize = 11f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#D4AF37"))
-            setPadding(0, 0, dp(10), 0)
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(6))
         }
 
-        val sizeSeek = SeekBar(this).apply {
-            max = 60
-            progress = ((SettingsManager.getHudScale(this@GameActivity) * 100).toInt() - 75).coerceIn(0, 60)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    val scale = (75 + p) / 100f
-                    SettingsManager.setHudScale(this@GameActivity, scale)
-                    listOf(dpadGroup, coreGroup, skillGroup).forEach {
-                        it.scaleX = scale
-                        it.scaleY = scale
-                    }
-                    handles.forEach { (h, g) ->
-                        if (g !== topGroup) {
-                            h.scaleX = scale
-                            h.scaleY = scale
-                        }
-                    }
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
+        val scopeToggleBtn = Button(this).apply {
+            text = "PER TOMBOL"
+            textSize = 10f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#D4AF37"))
+            setPadding(dp(10), dp(2), dp(10), dp(2))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#222232"))
+                cornerRadius = dp(8).toFloat()
+                setStroke(dp(1), Color.parseColor("#77D4AF37"))
+            }
+            setOnClickListener {
+                applyToAllMode = !applyToAllMode
+                text = if (applyToAllMode) "SEMUA" else "PER TOMBOL"
+                syncPanelWithSelection()
+            }
         }
 
         val resetBtn = Button(this).apply {
             text = "RESET"
-            textSize = 11f
+            textSize = 10.5f
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.TRANSPARENT)
+            setPadding(dp(10), dp(2), dp(10), dp(2))
             setOnClickListener {
                 SettingsManager.resetHudLayout(this@GameActivity)
-                sizeSeek.progress = 25
-                resetGroupsToDefaultPositions()
-                handles.forEach { (h, g) ->
-                    h.x = g.x
-                    h.y = g.y
-                    h.scaleX = g.scaleX
-                    h.scaleY = g.scaleY
+                resetAllControlsToDefaults()
+                controlSpecs.forEach { spec ->
+                    handleMap[spec.id]?.apply {
+                        x = spec.view.x
+                        y = spec.view.y
+                        scaleX = spec.view.scaleX
+                        scaleY = spec.view.scaleY
+                    }
                 }
-                Toast.makeText(this@GameActivity, "Posisi tombol di-reset ke awal.", Toast.LENGTH_SHORT).show()
+                syncPanelWithSelection()
+                Toast.makeText(this@GameActivity, "Semua tombol di-reset ke awal.", Toast.LENGTH_SHORT).show()
             }
         }
 
         val doneBtn = Button(this).apply {
             text = "SIMPAN"
-            textSize = 11f
+            textSize = 10.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#0E0E14"))
             setPadding(dp(14), dp(4), dp(14), dp(4))
@@ -615,16 +662,115 @@ class GameActivity : AppCompatActivity() {
             setOnClickListener { exitHudEditMode(root) }
         }
 
-        bar.addView(infoLabel)
-        bar.addView(sizeSeek, LinearLayout.LayoutParams(dp(110), LinearLayout.LayoutParams.WRAP_CONTENT))
-        bar.addView(resetBtn)
-        bar.addView(doneBtn)
+        topRow.addView(selectedLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        topRow.addView(scopeToggleBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)).apply {
+            marginEnd = dp(6)
+        })
+        topRow.addView(resetBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)))
+        topRow.addView(doneBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)))
 
-        overlay.addView(bar, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT,
+        // Sliders row: Ukuran (Scale) & Opacity
+        val slidersRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val sizeCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(sizeLabel)
+            addView(sizeSeek)
+        }
+
+        val opacityCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(opacityLabel)
+            addView(opacitySeek)
+        }
+
+        sizeSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                if (isSyncingSliders) return
+                val pct = 70 + p
+                val scale = pct / 100f
+                sizeLabel.text = "Ukuran: $pct%"
+                if (applyToAllMode) {
+                    controlSpecs.forEach { spec ->
+                        spec.view.scaleX = scale
+                        spec.view.scaleY = scale
+                        handleMap[spec.id]?.apply {
+                            scaleX = scale
+                            scaleY = scale
+                        }
+                        SettingsManager.saveControlScale(this@GameActivity, spec.id, scale)
+                    }
+                } else {
+                    selectedSpec.view.scaleX = scale
+                    selectedSpec.view.scaleY = scale
+                    handleMap[selectedSpec.id]?.apply {
+                        scaleX = scale
+                        scaleY = scale
+                    }
+                    SettingsManager.saveControlScale(this@GameActivity, selectedSpec.id, scale)
+                }
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+
+        opacitySeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                if (isSyncingSliders) return
+                val pct = 15 + p
+                val alphaVal = pct / 100f
+                opacityLabel.text = "Opacity: $pct%"
+                if (applyToAllMode) {
+                    controlSpecs.forEach { spec ->
+                        spec.view.alpha = alphaVal
+                        SettingsManager.saveControlAlpha(this@GameActivity, spec.id, alphaVal)
+                    }
+                } else {
+                    selectedSpec.view.alpha = alphaVal
+                    SettingsManager.saveControlAlpha(this@GameActivity, selectedSpec.id, alphaVal)
+                }
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+
+        slidersRow.addView(sizeCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(10)
+        })
+        slidersRow.addView(opacityCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        panelCard.addView(topRow)
+        panelCard.addView(slidersRow)
+
+        // Allow dragging the floating editor panel itself if it overlaps top buttons
+        var panelDx = 0f
+        var panelDy = 0f
+        panelCard.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    panelDx = v.x - event.rawX
+                    panelDy = v.y - event.rawY
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val maxX = (overlay.width - v.width).toFloat().coerceAtLeast(0f)
+                    val maxY = (overlay.height - v.height).toFloat().coerceAtLeast(0f)
+                    v.x = (event.rawX + panelDx).coerceIn(0f, maxX)
+                    v.y = (event.rawY + panelDy).coerceIn(0f, maxY)
+                }
+            }
+            true
+        }
+
+        overlay.addView(panelCard, FrameLayout.LayoutParams(
+            dp(360),
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        ).apply { topMargin = dp(48) })
+        ).apply { topMargin = dp(46) })
+
+        syncPanelWithSelection()
 
         editOverlay = overlay
         root.addView(overlay, FrameLayout.LayoutParams(
@@ -637,7 +783,7 @@ class GameActivity : AppCompatActivity() {
         setHudEditFlag(false)
         editOverlay?.let { root.removeView(it) }
         editOverlay = null
-        Toast.makeText(this, "Tata letak tombol tersimpan!", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Tata letak & opacity tombol tersimpan!", Toast.LENGTH_SHORT).show()
         if (intent.getBooleanExtra("EDIT_HUD_MODE", false)) {
             finish()
         }
